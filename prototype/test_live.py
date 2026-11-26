@@ -110,6 +110,11 @@ class Bands(unittest.TestCase):
     def test_max_bands_flag_is_held_between_one_and_all(self):
         self.assertEqual([ls.band_cap(n) for n in (3, 0, -2, 99)], [3, 1, 1, len(ls.BANDS)])
 
+    def test_a_named_band_goes_ahead_of_all(self):
+        ls.MAX_BANDS = 1
+        self.b.want(["all", "20m"])
+        self.assertEqual(self.started, ["20m"])
+
     def test_all_means_every_band(self):
         ls.MAX_BANDS = len(ls.BANDS)
         self.b.want(["all"])
@@ -213,7 +218,7 @@ class RelayHello(unittest.TestCase):
         import live_relay as lr
         self.assertEqual(lr.grid6("em38WW"), "EM38ww")
         self.assertEqual(lr.grid6("EM38"), "EM38")
-        for bad in ("EM38ww12", "39.1,-94.5", "", None, "ZZ99zz"):
+        for bad in ("KK00dm22", "39.1,-94.5", "", None, "ZZ99zz"):
             self.assertEqual(lr.grid6(bad), "")
 
     def test_rows_age_by_the_relay_clock_not_the_stamp(self):

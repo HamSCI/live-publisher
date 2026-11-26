@@ -362,9 +362,10 @@ class Bands:
         self.wanted = []
 
     def want(self, names):
-        if "all" in names:
-            names = [b[0] for b in BANDS if b[0] in self.allowed]
-        names = [n for n in names if n in self.allowed][:MAX_BANDS]
+        named = [n for n in names if n in self.allowed]
+        if "all" in names:              # an older page: it yields to a band someone named
+            named += [b[0] for b in BANDS if b[0] in self.allowed and b[0] not in named]
+        names = named[:MAX_BANDS]
         if names != self.wanted:
             log.info("relay asks for bands: %s", ", ".join(names) or "none")
         self.wanted = names
