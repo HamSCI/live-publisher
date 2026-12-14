@@ -236,6 +236,8 @@ def test_noise_dry_run_prints_one_json_line_a_window(capsys, files, fake_noise):
     assert b["flags"] == 15 and b["flag_names"] == ["dropped", "overload", "no_clock_u",
                                                      "no_dbm"]
     assert fake_noise.made[0].status_address == "sigma-status.local"
+    # its own client id, so its channel (and the one it removes at exit) is never the service's
+    assert fake_noise.made[0].kw["client_id"] == "live-noise-dryrun"
 
 
 def test_noise_reads_radiod_from_the_config(capsys, files, tmp_path, fake_noise):
@@ -260,3 +262,12 @@ def test_live_noise_unit_runs_the_producer_as_its_own_user_within_a_budget():
     install = (root / "install.sh").read_text()
     assert "livenoise" in install and "live-noise.service" in install
     assert "enable live-noise" not in install and "--extra noise" in install
+    # the noise extra comes from sibling checkouts: a station without them still installs
+    assert '[[ -d "$REPO_ROOT/../ka9q-python" && -d "$REPO_ROOT/../hamsci-dsp" ]]' in install
+
+
+def test_noise_without_its_libraries_says_what_it_lacks(capsys, files, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "ka9q", None)
+    rc, out = run(capsys, files + ["noise", "--dry-run", "--radiod", "x-status.local"])
+    assert rc == 2 and "noise extra" in out.err

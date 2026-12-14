@@ -81,7 +81,7 @@ Several points deserve a careful reading:
 | 3 | 8 | No dBm calibration: field 8 holds 0 and means nothing. |
 | 4 | 16 | Window invalid: no usable samples, a restart of the stream inside or just before the window, or samples that were not finite numbers. |
 | 5 | 32 | The station's clock coasts: it has lost its time source and runs on in holdover or free-run, so its error grows with time. |
-| 6 | 64 | Receiver state unconfirmed: the station had no fresh status from the receiver (field 4 then reads -1 and fields 5 to 7 may read 0), or it found automatic gain control switched on. |
+| 6 | 64 | Receiver state unconfirmed: the station had no new status from the receiver for this row (field 4 then reads -1), the receiver left a gain unreported (that field reads 0), or the station found automatic gain control switched on. |
 
 Every window produces a row, even one with no samples at all.  When a window's
 last sample has not arrived three seconds after the window ends, the station
@@ -100,7 +100,8 @@ stream the station pins one sample to UTC, using the receiver's own time stamp
 and the correction from the station's timing service.  Every later sample takes
 its time from that one by counting: sample n lies n / 12000 s later.  A restart
 of the stream (the receiver restarting, a long network outage) pins a new
-sample, and the row of the window in which that happens carries flag 16.
+sample.  The window open at the restart goes out at once with flag 16, and so
+does the window the new stream starts in part-way through.
 
 `time_uncertainty_us` gives U, an expanded uncertainty at coverage factor
 k = 2, in the sense of the GUM (the ISO Guide to the Expression of Uncertainty
@@ -108,8 +109,11 @@ in Measurement).  Read it as: the true UTC of the window's start lies within
 ±U of `t`, with about 95 % confidence.  The station's timing service computes
 U from the source the clock follows (GNSS, a broadcast time signal, NTP), so it
 can range from a fraction of a microsecond to tens of milliseconds.  The station
-claims U only when its timing service's correction went into the time stamps;
-otherwise flag 4 says it claims nothing.
+claims U only when its timing service's correction went into the time stamps,
+and only while that service still reports; otherwise flag 4 says it claims
+nothing.  The time stamps keep the correction they started with until the next
+stream start, so if the service's correction has moved since, the station adds
+the size of that move to U.
 
 One gap we know of: U describes the clock, not the delay through the receiver's
 filters.  Nobody has yet measured how long a lightning impulse at the antenna

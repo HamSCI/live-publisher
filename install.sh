@@ -125,8 +125,17 @@ install_application() {
         uv venv "$INSTALL_DIR/venv" --python "$(command -v python3)" --seed --quiet
     fi
     rm -rf "$REPO_ROOT/src"/*.egg-info 2>/dev/null || true
+    # The noise40 producer needs ka9q-python and hamsci-dsp, from the sibling
+    # checkouts sigmond keeps beside this one.  A station without them installs
+    # the service alone; `live-publisher noise` then says what it lacks.
+    local extra=()
+    if [[ -d "$REPO_ROOT/../ka9q-python" && -d "$REPO_ROOT/../hamsci-dsp" ]]; then
+        extra=(--extra noise)
+    else
+        warn "no ka9q-python/hamsci-dsp checkout beside $REPO_ROOT: noise40 producer not installed"
+    fi
     UV_PROJECT_ENVIRONMENT="$INSTALL_DIR/venv" \
-        uv sync --project "$REPO_ROOT" --frozen --no-dev --extra noise --quiet
+        uv sync --project "$REPO_ROOT" --frozen --no-dev "${extra[@]}" --quiet
     ln -sfn "$INSTALL_DIR/venv/bin/live-publisher" /usr/local/bin/live-publisher
     info "live-publisher $(/usr/local/bin/live-publisher version)"
 }

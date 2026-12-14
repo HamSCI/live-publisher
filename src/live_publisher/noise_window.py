@@ -13,7 +13,7 @@ position since it began (ka9q-python's batch_start_sample).  One anchor maps
 a position to UTC: label(pos) = anchor_utc + (pos - anchor_pos) / fs.  Window
 k holds every sample whose label lies in [k, k+1).  With fs a whole number of
 samples a second, every window spans exactly fs positions.  A new anchor
-comes only at a stream (re)start.
+comes only at a stream (re)start, and it closes the window then open.
 
 What a row says about missing data, never a silent gap:
 - A zero-filled gap (the stream's own fill for lost packets) is left out of
@@ -114,6 +114,10 @@ class Windower:
         x = ((k - self._ai) - self._af) * self.fs
         return self._apos + math.ceil(x - _EPS_SAMPLES)
 
+    def label(self, pos):
+        """UTC of stream position `pos` under the current anchor."""
+        return self._ai + self._af + (pos - self._apos) / self.fs
+
     def k_of(self, pos):
         k = self._ai + math.floor(self._af + (pos - self._apos) / self.fs)
         while self.first_pos(k) > pos:
@@ -134,14 +138,18 @@ class Windower:
         if first:
             self.next_k = k
             return []
-        self._restart_pending = True
+        # The open window lost its tail to the restart: it goes out now,
+        # flagged, whatever the new anchor says.  Samples the new anchor puts
+        # in a window already sent are dropped (push), so no window ever
+        # holds more than it should.  Windows the restart skipped go out
+        # empty, and the window the new stream lands in part-way is flagged.
         out = []
         if self.open is not None:
             self.open.restart = True
-            if k > self.open.k:
-                out.append(self._close())
+            out.append(self._close())
         while self.next_k < k:
             out.append(self._empty(self.next_k, restart=True))
+        self._restart_pending = k >= self.next_k and self.first_pos(k) < pos
         return out
 
     # ── samples in, windows out ──
@@ -254,7 +262,8 @@ def row(win, overloads, fe, dbm_offset, u_us, coasting):
         peak = power_db(win.peak2)
     else:
         rms = peak = DB_FLOOR
-    if overloads is None or fe is None or fe.agc_on:
+    if (overloads is None or fe is None or fe.agc_on
+            or None in (fe.rf_gain_db, fe.rf_atten_db, fe.channel_gain_db)):
         flags |= F_NO_STATUS
     if overloads:
         flags |= F_OVERLOAD

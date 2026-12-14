@@ -150,6 +150,14 @@ def cmd_noise(a):
         print("live-publisher noise: no radiod status address (--radiod, or radiod = ... "
               "under [feeds.noise40] in %s)" % a.config, file=sys.stderr)
         return 2
+    try:
+        import hamsci_dsp.timing  # noqa: F401
+        import ka9q  # noqa: F401
+        import numpy  # noqa: F401
+    except ImportError as e:
+        print("live-publisher noise: %s; install the noise extra (needs the ka9q-python "
+              "and hamsci-dsp checkouts beside this one)" % e, file=sys.stderr)
+        return 2
     from . import feeds, noise_source
     if a.dry_run:
         sender = None
@@ -162,7 +170,9 @@ def cmd_noise(a):
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    src = noise_source.NoiseSource(radiod, emit, frequency_hz=a.frequency)
+    src = noise_source.NoiseSource(
+        radiod, emit,
+        client_id=noise_source.CLIENT_ID_DRY if a.dry_run else noise_source.CLIENT_ID)
     src.run(stop)
     print("live-publisher noise: %d rows, %d anchors, %d samples discarded, %d errors%s"
           % (src.rows, src.anchors, src.windower.discarded, src.errors,
@@ -194,8 +204,6 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true",
                    help="print each row as a JSON line; never touch the feed socket")
     s.add_argument("--radiod", help="radiod's status address (default: the config's)")
-    s.add_argument("--frequency", type=float, default=float(NOISE40_HZ),
-                   help="channel centre, Hz (default %(default).0f)")
     a = p.parse_args(argv)
 
     if a.cmd == "run":

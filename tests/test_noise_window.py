@@ -143,23 +143,36 @@ def test_expire_does_nothing_before_the_first_anchor():
     assert w.expire(now_utc=5000.0) == []
 
 
-def test_a_restart_marks_the_window_it_lands_in_invalid():
+def test_a_restart_closes_the_open_window_flagged_even_if_it_lands_in_it():
     w = W.Windower(FS)
     w.anchor(0, 1000.0)
     feed(w, tone(3000))
-    w.anchor(0, 1000.5)                     # new epoch, positions from 0 again
+    closed = w.anchor(0, 1000.5)            # new epoch, positions from 0 again
+    assert [(x.k, x.received, x.restart) for x in closed] == [(1000, 3000, True)]
     wins = feed(w, tone(6000 + FS))
-    assert [(x.k, x.received, x.restart) for x in wins] == [(1000, 9000, True), (1001, FS, False)]
+    assert [(x.k, x.received, x.restart) for x in wins] == [(1001, FS, False)]
+    assert w.discarded == 6000
+
+
+def test_a_restart_that_steps_back_never_overfills_a_window():
+    w = W.Windower(FS)
+    w.anchor(0, 1000.0)
+    feed(w, tone(6000))
+    closed = w.anchor(0, 1000.25)           # 0.25 s earlier than where the stream stood
+    wins = closed + feed(w, tone(9000 + FS))
+    assert all(x.received <= x.expected for x in wins)
+    assert [(x.k, x.restart) for x in wins] == [(1000, True), (1001, False)]
 
 
 def test_a_restart_that_jumps_ahead_closes_the_open_window_and_fills_between():
     w = W.Windower(FS)
     w.anchor(0, 1000.0)
     feed(w, tone(3000))
-    out = w.anchor(0, 1003.0)
+    out = w.anchor(0, 1003.5)
     assert [(x.k, x.received, x.restart) for x in out] == [
         (1000, 3000, True), (1001, 0, True), (1002, 0, True)]
-    assert [(x.k, x.restart) for x in feed(w, tone(FS))] == [(1003, True)]
+    # 1003 lost its first half to the restart: flagged too.
+    assert [(x.k, x.received, x.restart) for x in feed(w, tone(FS // 2))] == [(1003, 6000, True)]
 
 
 def test_a_restart_that_steps_back_drops_samples_of_windows_already_sent():
@@ -168,7 +181,7 @@ def test_a_restart_that_steps_back_drops_samples_of_windows_already_sent():
     feed(w, tone(FS))                       # 1000 sent
     w.anchor(0, 1000.5)
     wins = feed(w, tone(6000 + FS))
-    assert [(x.k, x.restart) for x in wins] == [(1001, True)]
+    assert [(x.k, x.restart) for x in wins] == [(1001, False)]
     assert w.discarded == 6000
 
 
@@ -219,6 +232,14 @@ def test_overload_flag_and_unknown_front_end():
     _t, v = W.row(win, None, None, None, 1.0, False)
     assert v[4] == -1 and v[5:8] == [0.0, 0.0, 0.0]
     assert int(v[10]) & W.F_NO_STATUS and not int(v[10]) & W.F_OVERLOAD
+
+
+def test_a_gain_radiod_did_not_report_is_flagged_not_read_as_zero():
+    w = W.Windower(FS)
+    w.anchor(0, 1000.0)
+    (win,) = feed(w, tone(FS))
+    _t, v = W.row(win, 0, W.FrontEnd(None, 6.0, 0.0, False), None, 1.0, False)
+    assert v[5] == 0.0 and int(v[10]) & W.F_NO_STATUS
 
 
 def test_agc_found_on_is_flagged():

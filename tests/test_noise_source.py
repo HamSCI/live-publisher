@@ -46,7 +46,8 @@ class FakeStream:
         self.kw = kw
         self.started = self.stopped = False
         self.channel = SimpleNamespace(ssrc=4242, sample_rate=FS, frequency=kw["frequency_hz"],
-                                       gps_time=0, rtp_timesnap=0)
+                                       gps_time=0, rtp_timesnap=0, pairs=[])
+        self.channel.update_anchor = lambda g, r: self.channel.pairs.append((g, r))
         FakeStream.made.append(self)
 
     def start(self):
@@ -61,7 +62,8 @@ class FakeControl:
     def __init__(self, ad_over=100, rf_gain=10.0, rf_atten=0.0, gain=0.0, agc=False):
         self.st = SimpleNamespace(
             frontend=SimpleNamespace(ad_over=ad_over, rf_gain=rf_gain, rf_atten=rf_atten),
-            gain=gain, agc_enable=agc, low_edge=-5000.0, high_edge=5000.0)
+            gain=gain, agc_enable=agc, low_edge=-5000.0, high_edge=5000.0,
+            gps_time=None, rtp_timesnap=None)
         self.polls = 0
         self.removed = []
         self.fail = False
@@ -92,9 +94,11 @@ def make(snap=snapshot(), control=None, now=None, **kw):
     rows = []
     control = control or FakeControl()
     clock = now or Clock(T0 + 1.0)
+    kw.setdefault("mono", Clock(0.0))
+    kw.setdefault("rtp_to_utc", rtp_to_utc)
     src = S.NoiseSource("radiod-status.local", lambda t, v: rows.append((t, v)),
                         control=control, poll_control=control, stream_factory=FakeStream,
-                        authority_reader=Reader(snap), rtp_to_utc=rtp_to_utc, now=clock, **kw)
+                        authority_reader=Reader(snap), now=clock, **kw)
     src.start()
     return src, rows, control, clock
 
@@ -114,6 +118,7 @@ def deliver(src, pos, x, epoch_start=False, epoch=1, gaps=(), rtp=None):
 def run_seconds(src, n, start=0, block=2400, **kw):
     x = tone(n * FS)
     for s in range(0, len(x), block):
+        src.poll()
         deliver(src, start + s, x[s:s + block], epoch_start=(s == 0 and start == 0), **kw)
 
 
@@ -177,8 +182,10 @@ def test_no_status_means_unknown_overloads_and_flag_64():
 def test_stale_status_is_not_trusted():
     src, rows, c, clk = make()
     src.poll()
-    clk.t += 10.0                    # the last reading is now 10 s old
-    run_seconds(src, 1)
+    src.mono.t += 10.0               # the last reading is now 10 s old
+    x = tone(FS)
+    for s in range(0, FS, 2400):
+        deliver(src, s, x[s:s + 2400], epoch_start=(s == 0))
     assert int(rows[0][1][10]) & W.F_NO_STATUS
 
 
@@ -258,6 +265,77 @@ def test_an_anchor_that_is_not_ready_waits_for_a_later_delivery():
     assert rows == [] and src.windower.next_k is None
 
 
+def test_a_host_clock_ahead_of_the_labels_never_empties_the_windows():
+    # The host clock runs 3.2 s ahead of the RTP labels; ticks between
+    # deliveries must not send windows whose samples are still on the way.
+    clk = Clock(T0 + 3.2)
+    src, rows, _c, _clk = make(now=clk)
+    x = tone(3 * FS)
+    for s in range(0, 3 * FS, 1200):
+        src.poll()
+        deliver(src, s, x[s:s + 1200], epoch_start=(s == 0))
+        src.mono.t += 0.1
+        clk.t += 0.1
+        src.tick()
+    assert [(t, v[3]) for t, v in rows] == [(T0, FS), (T0 + 1, FS), (T0 + 2, FS)]
+    assert src.windower.discarded == 0
+
+
+def test_a_wall_clock_anchor_claims_no_uncertainty():
+    src, rows, _c, _clk = make(rtp_to_utc=lambda rtp, ch, wallclock_hint_sec=None: None)
+    run_seconds(src, 2)
+    assert src.anchor.source == "authority_on_wallclock"
+    assert rows and all(int(v[10]) & W.F_NO_CLOCK_U for _t, v in rows)
+
+
+def test_u_comes_from_the_snapshot_that_corrected_the_labels():
+    reader = Reader(snapshot(u_ns=2_000_000, tier="T3"))
+    src, rows, _c, _clk = make()
+    src.reader = reader
+    run_seconds(src, 1)
+    reader.snap = snapshot(u_ns=1500, tier="T6")       # the station improves later
+    src._auth = (None, None)
+    run_seconds(src, 1, start=FS)
+    assert [v[9] for _t, v in rows] == [pytest.approx(2000.0), pytest.approx(2000.0)]
+
+
+def test_u_grows_by_the_authority_offset_moved_since_the_anchor():
+    reader = Reader(snapshot(u_ns=1500))
+    src, rows, _c, _clk = make()
+    src.reader = reader
+    run_seconds(src, 1)
+    reader.snap = snapshot(u_ns=1500, offset_ns=-5000)  # 5 µs since the anchor
+    src._auth = (None, None)
+    run_seconds(src, 1, start=FS)
+    assert rows[0][1][9] == pytest.approx(1.5) and rows[1][1][9] == pytest.approx(6.5)
+
+
+def test_no_current_authority_stops_the_claim():
+    reader = Reader(snapshot())
+    src, rows, _c, _clk = make()
+    src.reader = reader
+    run_seconds(src, 1)
+    reader.snap = None
+    src._auth = (None, None)
+    run_seconds(src, 1, start=FS)
+    assert not int(rows[0][1][10]) & W.F_NO_CLOCK_U and int(rows[1][1][10]) & W.F_NO_CLOCK_U
+
+
+def test_poll_refreshes_the_channels_rtp_time_pair():
+    src, _rows, c, _clk = make()
+    c.st.gps_time, c.st.rtp_timesnap = 123456789, 4242
+    src.poll()
+    assert src.stream.channel.pairs == [(123456789, 4242)]
+
+
+def test_two_rows_on_one_status_reading_leave_the_second_unknown():
+    src, rows, c, _clk = make()
+    src.poll()
+    deliver(src, 0, tone(2 * FS), epoch_start=True)    # one delivery closes two windows
+    assert rows[0][1][4] == 0
+    assert rows[1][1][4] == -1 and int(rows[1][1][10]) & W.F_NO_STATUS
+
+
 # ── breaks ──
 
 def test_a_restart_flags_the_window_and_relabels():
@@ -272,7 +350,7 @@ def test_a_restart_flags_the_window_and_relabels():
         deliver(src, s, y[s:s + 3000], epoch=2, rtp=9000 + s)
     assert [t for t, _v in rows][:2] == [T0, T0 + 1]
     assert int(rows[0][1][10]) & W.F_INVALID
-    assert rows[0][1][3] == 6000 + 3000
+    assert rows[0][1][3] == 6000              # closed at the restart, never refilled
 
 
 def test_a_stall_sends_late_rows_with_flags():
@@ -280,7 +358,7 @@ def test_a_stall_sends_late_rows_with_flags():
     src.poll()
     x = tone(FS // 2)
     deliver(src, 0, x, epoch_start=True)
-    clk.t = T0 + 6.5
+    src.mono.t += 6.0                # six seconds pass with nothing from the stream
     src.tick()
     ts = [t for t, _v in rows]
     assert ts == [T0, T0 + 1, T0 + 2]
