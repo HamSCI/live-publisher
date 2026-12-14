@@ -96,9 +96,7 @@ class Publisher:
 
     def write_status(self):
         try:
-            tmp = self.status_file.with_name(self.status_file.name + ".tmp")
-            tmp.write_text(json.dumps(self.status()))
-            os.replace(tmp, self.status_file)
+            C.atomic_write(self.status_file, json.dumps(self.status()))
         except OSError:
             pass
 

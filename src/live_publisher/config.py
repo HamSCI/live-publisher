@@ -153,6 +153,40 @@ def load(path=CONFIG_PATH, site_profile=SITE_PROFILE, hostname=None, hardware=os
     return cfg
 
 
+
+def atomic_write(path, text, default_mode=0o644):
+    """Replace ``path`` with ``text`` in one step, safely when run as root.
+
+    mkstemp in the target's directory gives an unpredictable name created O_EXCL at
+    0600, so a symlink planted beside the file cannot redirect the write (a fixed
+    '<name>.tmp' could).  The old file's mode and owner go onto the descriptor before
+    any content; the temp is removed on any failure."""
+    import tempfile
+    path = Path(path)
+    st = path.stat() if path.exists() else None
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, (st.st_mode & 0o777) if st else default_mode)
+        if st is not None:
+            try:
+                os.fchown(fd, st.st_uid, st.st_gid)
+            except PermissionError:
+                pass
+        with os.fdopen(fd, "w") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
 def set_feed(path, name, on):
     """Write the operator's switch for one feed: True, False, or None (remove it,
     so the default applies).  Keeps every other line of the file."""
@@ -189,10 +223,4 @@ def set_feed(path, name, on):
         elif new is not None:
             lines.insert(head + 1, new)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("".join(lines))
-    try:
-        os.chmod(tmp, os.stat(path).st_mode & 0o777)
-    except FileNotFoundError:
-        os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    atomic_write(path, "".join(lines))

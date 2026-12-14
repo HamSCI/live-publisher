@@ -168,3 +168,25 @@ def test_set_feed_keeps_the_operators_other_lines(tmp_path, site):
 def test_set_feed_refuses_an_unknown_feed(tmp_path):
     with pytest.raises(ValueError):
         C.set_feed(tmp_path / "c.toml", "bands", True)
+
+
+def test_atomic_write_never_follows_a_planted_tmp_symlink(tmp_path):
+    """set_feed runs as root: a symlink planted at '<name>.tmp' must not
+    redirect the write (security review, 2026-12-14)."""
+    p = tmp_path / "live-publisher.toml"
+    victim = tmp_path / "victim"
+    victim.write_text("keep me\n")
+    (tmp_path / "live-publisher.toml.tmp").symlink_to(victim)
+    C.atomic_write(p, "[feeds.mag]\nenabled = false\n")
+    assert victim.read_text() == "keep me\n"
+    assert p.read_text() == "[feeds.mag]\nenabled = false\n"
+    assert not p.is_symlink()
+
+
+def test_atomic_write_keeps_the_mode_and_leaves_no_temp(tmp_path):
+    p = tmp_path / "live-publisher.toml"
+    p.write_text("x\n")
+    p.chmod(0o640)
+    C.atomic_write(p, "y\n")
+    assert (p.stat().st_mode & 0o777) == 0o640
+    assert [x.name for x in tmp_path.iterdir()] == [p.name]
