@@ -190,3 +190,73 @@ def test_unit_listens_on_nothing_and_carries_the_budget():
                  "RuntimeDirectory=live-publisher", "ExecReload="):
         assert need in unit, need
     assert "ListenStream" not in unit and "ListenDatagram" not in unit
+
+
+# ── live-publisher noise ──
+
+class FakeNoise:
+    """Stands in for noise_source.NoiseSource: two rows, then stops."""
+    made = []
+
+    def __init__(self, status_address, emit, **kw):
+        self.status_address, self.emit, self.kw = status_address, emit, kw
+        self.rows = 2
+        self.errors = self.anchors = 0
+        self.windower = type("Wd", (), {"discarded": 0})()
+        FakeNoise.made.append(self)
+
+    def run(self, stop, tick_s=0.5):
+        self.emit(1797000000.0, [-80.5, -70.25, 12000.0, 12000.0, 0.0, 10.0, 0.0, 0.0,
+                                 0.0, 1.5, 8.0])
+        self.emit(1797000001.0, [-80.0, -70.0, 12000.0, 11760.0, 3.0, 10.0, 0.0, 0.0,
+                                 0.0, 0.0, 15.0])
+
+
+@pytest.fixture
+def fake_noise(monkeypatch):
+    pytest.importorskip("numpy")
+    from live_publisher import feeds, noise_source
+    FakeNoise.made.clear()
+    monkeypatch.setattr(noise_source, "NoiseSource", FakeNoise)
+
+    def no_socket(*a, **k):
+        raise AssertionError("--dry-run touched the feed socket")
+    monkeypatch.setattr(feeds, "FeedSender", no_socket)
+    return FakeNoise
+
+
+def test_noise_dry_run_prints_one_json_line_a_window(capsys, files, fake_noise):
+    rc, out = run(capsys, files + ["noise", "--dry-run", "--radiod", "sigma-status.local"])
+    assert rc == 0
+    lines = [json.loads(x) for x in out.out.splitlines()]
+    assert len(lines) == 2
+    a, b = lines
+    assert a["t"] == 1797000000.0 and a["utc"] == "2026-12-11T14:40:00Z"
+    assert a["rms_dbfs"] == -80.5 and a["samples_received"] == 12000
+    assert b["flags"] == 15 and b["flag_names"] == ["dropped", "overload", "no_clock_u",
+                                                     "no_dbm"]
+    assert fake_noise.made[0].status_address == "sigma-status.local"
+
+
+def test_noise_reads_radiod_from_the_config(capsys, files, tmp_path, fake_noise):
+    (tmp_path / "lp.toml").write_text('[feeds.noise40]\nradiod = "b4-status.local"\n')
+    rc, _out = run(capsys, files + ["noise", "--dry-run"])
+    assert rc == 0 and fake_noise.made[0].status_address == "b4-status.local"
+
+
+def test_noise_without_a_radiod_address_says_so(capsys, files, fake_noise):
+    rc, out = run(capsys, files + ["noise", "--dry-run"])
+    assert rc == 2 and "radiod" in out.err and not fake_noise.made
+
+
+def test_live_noise_unit_runs_the_producer_as_its_own_user_within_a_budget():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    unit = (root / "systemd" / "live-noise.service").read_text()
+    lines = dict(ln.split("=", 1) for ln in unit.splitlines() if "=" in ln and not ln.startswith("#"))
+    assert lines["User"] == "livenoise" and "livefeed" in lines["SupplementaryGroups"]
+    assert lines["ExecStart"].endswith("live-publisher noise")
+    assert lines["CPUQuota"] == "10%" and lines["MemoryMax"] == "128M"
+    install = (root / "install.sh").read_text()
+    assert "livenoise" in install and "live-noise.service" in install
+    assert "enable live-noise" not in install and "--extra noise" in install

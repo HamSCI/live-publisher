@@ -1,0 +1,42 @@
+[Unit]
+Description=live-noise (the noise40 feed: one-second 40 m noise rows for live-publisher)
+Documentation=https://github.com/HamSCI/live-publisher/blob/main/docs/feeds/noise40.md
+# Its rows go to live-publisher's feed socket; without the service they drop.
+After=network-online.target live-publisher.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# livenoise: the user the feed socket takes noise40 rows from (feeds.py).
+User=livenoise
+Group=livenoise
+SupplementaryGroups=livefeed
+
+# radiod's status address comes from [feeds.noise40] radiod in the config.
+ExecStart=/opt/live-publisher/venv/bin/live-publisher noise
+Restart=always
+RestartSec=10
+
+# Budget: one 12 kS/s channel, a numpy pass a delivery.  Recording comes first.
+CPUQuota=10%
+MemoryMax=128M
+MemorySwapMax=0
+Nice=10
+OOMScoreAdjust=500
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+# AF_INET: radiod's multicast status and data; AF_UNIX: the feed socket and
+# mDNS lookups through nss; AF_NETLINK: interface discovery for multicast joins.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadOnlyPaths=/etc/live-publisher -/run/hf-timestd
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=live-noise
+
+[Install]
+WantedBy=multi-user.target

@@ -14,10 +14,14 @@
 #   - /usr/local/bin/live-publisher -> the venv's entry point
 #   - /etc/live-publisher/live-publisher.toml, ONLY when absent: an operator's
 #     `enabled = false` survives every update and align
-#   - group `livefeed`: the service user and each feed's sending user (magrec)
-#     join it, so mag-recorder can reach the feed socket and nobody else can
+#   - group `livefeed`: the service user and each feed's sending user (magrec,
+#     livenoise) join it, so they can reach the feed socket and nobody else can
+#   - user `livenoise`, a system user that runs the noise40 producer
 #   - live-publisher.service, linked into /etc/systemd/system.  sigmond enables
 #     and starts it (deploy.toml [systemd]); this script never starts it.
+#   - live-noise.service (the noise40 producer), linked too but never enabled
+#     or started here: the operator turns noise40 on, sets
+#     `radiod = "<status address>"` under [feeds.noise40], and enables it.
 #
 # The service runs as hsupload, the user that owns the station key
 # /etc/hs-uploader/keys/id_ed25519_host (hs-uploader's install makes the user;
@@ -30,7 +34,8 @@ CONFIG_DIR="/etc/live-publisher"
 CONFIG_FILE="$CONFIG_DIR/live-publisher.toml"
 SERVICE_USER="hsupload"
 FEED_GROUP="livefeed"
-FEED_SENDERS=("magrec")
+FEED_SENDERS=("magrec" "livenoise")
+NOISE_USER="livenoise"
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 EXAMPLE="$REPO_ROOT/config/live-publisher.toml.example"
 
@@ -79,15 +84,21 @@ else
 fi
 
 uninstall() {
-    systemctl disable --now live-publisher.service 2>/dev/null || true
-    rm -f /etc/systemd/system/live-publisher.service /usr/local/bin/live-publisher
+    systemctl disable --now live-noise.service live-publisher.service 2>/dev/null || true
+    rm -f /etc/systemd/system/live-publisher.service /etc/systemd/system/live-noise.service \
+          /usr/local/bin/live-publisher
     systemctl daemon-reload || true
     info "Removed the unit and the CLI link."
-    info "Kept: $INSTALL_DIR, $CONFIG_DIR, group $FEED_GROUP."
+    info "Kept: $INSTALL_DIR, $CONFIG_DIR, group $FEED_GROUP, user $NOISE_USER."
 }
 
 setup_groups() {
     getent group "$FEED_GROUP" >/dev/null || groupadd --system "$FEED_GROUP"
+    if ! id "$NOISE_USER" >/dev/null 2>&1; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin "$NOISE_USER"
+        info "made system user $NOISE_USER (the noise40 producer)"
+    fi
     if id "$SERVICE_USER" >/dev/null 2>&1; then
         usermod -aG "$FEED_GROUP" "$SERVICE_USER"
     else
@@ -115,18 +126,23 @@ install_application() {
     fi
     rm -rf "$REPO_ROOT/src"/*.egg-info 2>/dev/null || true
     UV_PROJECT_ENVIRONMENT="$INSTALL_DIR/venv" \
-        uv sync --project "$REPO_ROOT" --frozen --no-dev --quiet
+        uv sync --project "$REPO_ROOT" --frozen --no-dev --extra noise --quiet
     ln -sfn "$INSTALL_DIR/venv/bin/live-publisher" /usr/local/bin/live-publisher
     info "live-publisher $(/usr/local/bin/live-publisher version)"
 }
 
 install_unit() {
-    ln -sfn "$REPO_ROOT/systemd/live-publisher.service" /etc/systemd/system/live-publisher.service
+    local u
+    for u in live-publisher.service live-noise.service; do
+        ln -sfn "$REPO_ROOT/systemd/$u" "/etc/systemd/system/$u"
+    done
     systemctl daemon-reload
     # Restart only a running service, so an update loads the new code; never start one.
-    if systemctl is-active --quiet live-publisher.service; then
-        systemctl restart live-publisher.service
-    fi
+    for u in live-publisher.service live-noise.service; do
+        if systemctl is-active --quiet "$u"; then
+            systemctl restart "$u"
+        fi
+    done
 }
 
 case "${1:-}" in

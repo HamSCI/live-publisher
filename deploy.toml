@@ -36,6 +36,13 @@ kind = "link"
 src  = "systemd/live-publisher.service"
 dst  = "/etc/systemd/system/live-publisher.service"
 
+# The noise40 producer's unit: linked, never enabled here (not in [systemd]
+# below).  The operator turns noise40 on and enables live-noise.service.
+[[install.steps]]
+kind = "link"
+src  = "systemd/live-noise.service"
+dst  = "/etc/systemd/system/live-noise.service"
+
 # Rendered only when absent: an operator's `enabled = false` outlives every
 # update and align.
 [[install.steps]]

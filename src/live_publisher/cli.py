@@ -7,6 +7,7 @@
     live-publisher status [--json]           feeds, link and counters of the running service
     live-publisher signer-line               this station's line for the relay's allowed_signers
     live-publisher allowed-signers KEYDIR    the relay's whole allowed_signers, from <station>.pub files
+    live-publisher noise [--dry-run]         the noise40 producer (live-noise.service runs this)
     live-publisher version
 """
 import argparse
@@ -17,6 +18,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import CONTRACT_VERSION, __version__
@@ -123,6 +125,52 @@ def cmd_run(a):
     return 0
 
 
+def _noise_line(t, values):
+    """One noise40 row as a JSON line: the fields by name, counts as integers."""
+    from .noise_window import FIELDS, FLAG_NAMES
+    d = dict(zip(FIELDS, values))
+    for k in ("samples_expected", "samples_received", "adc_overloads", "flags"):
+        d[k] = int(d[k])
+    utc = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t))
+    frac = ("%.6f" % (t % 1))[1:].rstrip("0").rstrip(".")
+    out = {"t": t, "utc": utc + frac + "Z"}
+    out.update(d)
+    out["flag_names"] = [n for bit, n in FLAG_NAMES if d["flags"] & bit]
+    return json.dumps(out)
+
+
+def cmd_noise(a):
+    """The noise40 producer.  --dry-run prints each row as a JSON line on
+    stdout and never opens the feed socket."""
+    logging.getLogger().setLevel(logging.INFO)
+    raw, _err = C._read_toml(a.config)
+    sect = ((raw.get("feeds") or {}).get("noise40") or {})
+    radiod = a.radiod or sect.get("radiod")
+    if not isinstance(radiod, str) or not radiod:
+        print("live-publisher noise: no radiod status address (--radiod, or radiod = ... "
+              "under [feeds.noise40] in %s)" % a.config, file=sys.stderr)
+        return 2
+    from . import feeds, noise_source
+    if a.dry_run:
+        sender = None
+
+        def emit(t, values):
+            print(_noise_line(t, values), flush=True)
+    else:
+        sender = feeds.FeedSender("noise40", _load(a).socket)
+        emit = sender.offer
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    src = noise_source.NoiseSource(radiod, emit, frequency_hz=a.frequency)
+    src.run(stop)
+    print("live-publisher noise: %d rows, %d anchors, %d samples discarded, %d errors%s"
+          % (src.rows, src.anchors, src.windower.discarded, src.errors,
+             "" if sender is None else ", %d sent, %d dropped" % (sender.sent, sender.dropped)),
+          file=sys.stderr)
+    return 0
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)   # never on stdout
     p = argparse.ArgumentParser(prog="live-publisher", description=__doc__.split("\n")[0])
@@ -142,6 +190,12 @@ def main(argv=None):
     s = sub.add_parser("allowed-signers")
     s.add_argument("keydir")
     sub.add_parser("version")
+    s = sub.add_parser("noise", help="the noise40 producer: one-second 40 m noise rows")
+    s.add_argument("--dry-run", action="store_true",
+                   help="print each row as a JSON line; never touch the feed socket")
+    s.add_argument("--radiod", help="radiod's status address (default: the config's)")
+    s.add_argument("--frequency", type=float, default=float(NOISE40_HZ),
+                   help="channel centre, Hz (default %(default).0f)")
     a = p.parse_args(argv)
 
     if a.cmd == "run":
@@ -151,6 +205,8 @@ def main(argv=None):
         return 0
     if a.cmd == "feed":
         return cmd_feed(a)
+    if a.cmd == "noise":
+        return cmd_noise(a)
     if a.cmd == "allowed-signers":
         sys.stdout.write(registration.allowed_signers(a.keydir))
         return 0

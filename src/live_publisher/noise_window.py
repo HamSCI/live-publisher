@@ -45,6 +45,10 @@ F_COASTING = 32      # the station clock coasts (holdover or free-run)
 F_NO_STATUS = 64     # no fresh radiod status, or channel AGC found on:
                      # overload count and gains unconfirmed
 
+FLAG_NAMES = ((F_DROPPED, "dropped"), (F_OVERLOAD, "overload"), (F_NO_CLOCK_U, "no_clock_u"),
+              (F_NO_DBM, "no_dbm"), (F_INVALID, "invalid"), (F_COASTING, "coasting"),
+              (F_NO_STATUS, "no_status"))
+
 DB_FLOOR = -200.0    # dBFS given for a power of zero (no -inf on the wire)
 _EPS_SAMPLES = 1e-6  # a label within this many samples of a second counts as on it
 
