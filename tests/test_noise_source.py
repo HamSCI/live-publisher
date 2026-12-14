@@ -339,3 +339,23 @@ def test_a_sender_with_no_socket_drops_the_row_and_goes_on(tmp_path):
     tx = F.FeedSender("noise40", str(tmp_path / "none.sock"))
     tx.offer(T0, [0.0] * 11)
     assert (tx.sent, tx.dropped) == (0, 1)
+
+
+# ── the schema doc Devin reads ──
+
+def test_the_schema_doc_decoder_reads_our_frames():
+    import re
+    from pathlib import Path
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "feeds" / "noise40.md").read_text()
+    code = re.search(r"```python\n(.*?)```", doc, re.S).group(1)
+    code = code.split("async def main")[0].replace("import websockets", "")
+    ns = {}
+    exec(code, ns)
+    assert ns["FIELDS"] == W.FIELDS
+    vals = [-80.5, -70.25, 12000, 11760, 3, 10.0, 0.0, 0.0, 0.0, 1.5, 15]
+    name, t, d = ns["decode"](frames.encode_series("noise40", T0, vals))
+    assert (name, t) == ("noise40", T0) and d["flags"] == 15 and d["rms_dbfs"] == -80.5
+    for i, f in enumerate(W.FIELDS):
+        assert "| %d | `%s` |" % (i, f) in doc
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", doc)          # no IP addresses
+    assert "/run/" not in doc and "/etc/" not in doc and ".local" not in doc

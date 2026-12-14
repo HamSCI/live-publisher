@@ -69,6 +69,7 @@ beside the other server code, if Rob agrees.
 | `doppler` (6 strips) | radiod spectrum channels, 101 bins of 0.1 Hz centred on each carrier | 6 a second, always on while enabled | radiod: nothing measurable |
 | `bands` (up to 10) | radiod spectrum channels, one per band, 1024 bins or fewer | 1 a second per band, **only while someone watches it** | radiod: about 20 % of a core for all ten |
 | `mag` | mag-recorder's one-second reading | 1 a second; **on by default where a magnetometer is attached**, off with `smd config live-publisher mag --off` | to measure |
+| `noise40` | `live-noise.service`, this repository: its own 12 kS/s IQ channel at 7.040 MHz, one-second RMS and peak | 1 a second; off until the operator turns it on ([schema](feeds/noise40.md)) | one narrow channel; producer to measure |
 
 **Bands on demand.**  The relay tells the station which bands its viewers
 have open; the station starts those channels and drops a band 30 s after

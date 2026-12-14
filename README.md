@@ -15,6 +15,12 @@ and the sensor's temperature).  mag-recorder offers each reading on a local
 socket, `/run/live-publisher/feeds.sock`, and live-publisher passes it on.
 gmag-webui's public build draws it in a browser.
 
+A second feed, `noise40`, starts off and stays off until the operator turns
+it on: one-second RMS and peak noise on its own radiod channel at 7.040 MHz,
+for lightning studies.  `live-noise.service` (user `livenoise`) produces it;
+`live-publisher noise --dry-run` prints its rows instead of sending them.
+Schema and how to read it from the relay: [docs/feeds/noise40.md](docs/feeds/noise40.md).
+
 The station tells the relay three things about itself: its name (the sigmond
 designator), its grid square cut to six characters, and which feeds it sends.
 Its latitude and longitude never leave it.
@@ -45,7 +51,8 @@ waterfalls) start off.
 |---|---|
 | `live-publisher run` | the service; systemd runs it as `live-publisher.service` |
 | `live-publisher status` | each feed, on or off and why; the link; rows sent and dropped |
-| `live-publisher feed mag --on/--off/--default` | the operator's switch |
+| `live-publisher feed mag --on/--off/--default` | the operator's switch (also `noise40`) |
+| `live-publisher noise [--dry-run] [--radiod ADDR]` | the noise40 producer; `--dry-run` prints JSON lines and sends nothing |
 | `live-publisher inventory --json`, `validate --json` | what sigmond reads (client contract §3) |
 | `live-publisher signer-line` | this station's line for the relay's `allowed_signers` |
 | `live-publisher allowed-signers DIR` | the relay's whole `allowed_signers`, from `<station>.pub` files |
@@ -77,7 +84,8 @@ retrying with waits that grow to a minute.
 uv run pytest -q
 ```
 
-They need `node` and a gmag-webui checkout beside this one (branch
+The noise feed's tests need ka9q-python and hamsci-dsp, which `uv sync` takes
+from the sibling checkouts.  They also need `node` and a gmag-webui checkout beside this one (branch
 `public-build`) to run that page's own decoder on our rows, and the mag-recorder
 checkout to check its frames; each skips when its piece is missing.
 
