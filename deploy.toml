@@ -1,0 +1,62 @@
+# Sigmond deploy manifest for live-publisher (CLIENT-CONTRACT v0.8).
+#
+# live-publisher holds a station's one public link: it sends the live feeds
+# the operator allows out to the HamSCI relay.  Outbound only.  The
+# magnetometer feed is opt-out: on where a magnetometer is attached, off with
+# `smd config live-publisher mag --off`.  Policy: sigmond
+# docs/public-data-policy.md.
+
+[package]
+name             = "live-publisher"
+version          = "0.1.0"
+contract_version = "0.8"
+license          = "MIT"
+
+[client]
+name        = "live-publisher"
+kind        = "client"
+description = "Live public feeds (magnetometer first) out to the HamSCI relay; outbound only"
+repo        = "https://github.com/HamSCI/live-publisher"
+contract    = "0.8"
+# The mag feed's rows come from mag-recorder; without it the service idles.
+requires    = []
+uses        = []
+install_script = "/opt/git/sigmond/live-publisher/install.sh"
+
+[client.lifecycle]
+start_priority = 230          # after mag-recorder (200), which offers the rows
+
+[[install.steps]]
+kind = "link"
+src  = "/opt/live-publisher/venv/bin/live-publisher"
+dst  = "/usr/local/bin/live-publisher"
+
+[[install.steps]]
+kind = "link"
+src  = "systemd/live-publisher.service"
+dst  = "/etc/systemd/system/live-publisher.service"
+
+# Rendered only when absent: an operator's `enabled = false` outlives every
+# update and align.
+[[install.steps]]
+kind      = "render"
+src       = "config/live-publisher.toml.example"
+dst       = "/etc/live-publisher/live-publisher.toml"
+mode      = "0644"
+if_absent = true
+
+[systemd]
+units = ["live-publisher.service"]
+
+[[restore.path]]
+path = "/etc/live-publisher"
+role = "config"
+
+[[restore.path]]
+path = "/run/live-publisher"
+role = "runtime"
+
+[[deps.apt]]
+name = "openssh-client"
+note = "ssh-keygen -Y sign: the station key signs the relay's nonce"
+

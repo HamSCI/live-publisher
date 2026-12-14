@@ -68,7 +68,7 @@ beside the other server code, if Rob agrees.
 |---|---|---|---|
 | `doppler` (6 strips) | radiod spectrum channels, 101 bins of 0.1 Hz centred on each carrier | 6 a second, always on while enabled | radiod: nothing measurable |
 | `bands` (up to 10) | radiod spectrum channels, one per band, 1024 bins or fewer | 1 a second per band, **only while someone watches it** | radiod: about 20 % of a core for all ten |
-| `mag` (next) | mag-recorder's one-second reading | 1 a second | to measure |
+| `mag` | mag-recorder's one-second reading | 1 a second; **on by default where a magnetometer is attached**, off with `smd config live-publisher mag --off` | to measure |
 
 **Bands on demand.**  The relay tells the station which bands its viewers
 have open; the station starts those channels and drops a band 30 s after
@@ -156,7 +156,29 @@ station.
   A series row (kind 2, such as the magnetometer's) carries its values as
   float32 instead, at most sixteen: `mag` sends x, y, z and rt.
 
+## Defaults: the magnetometer opts out, the rest opt in
+
+Michael, 2026-12-14: every station with a magnetometer publishes its feed
+unless its operator says no.  So the `mag` feed starts on where
+mag-recorder's `/dev/ttyMAG0` exists, and off where it does not.  The
+operator's `enabled = false` in `/etc/live-publisher/live-publisher.toml`
+wins, and installs copy that file only when none exists, so updates and
+aligns never undo it.  The Doppler strips and waterfalls, when they join
+the client, start off: they cost radiod CPU, and an operator chooses to
+spend it.
+
 ## Registration: one key, two scopes
+
+**Now (client 0.1, relay unchanged).**  The relay keeps reading its
+hand-kept `allowed_signers`.  Each line carries `namespaces="live-stream"`,
+so the relay accepts the key for live sign-ins only.  `live-publisher
+signer-line` prints a station's line; `live-publisher allowed-signers DIR`
+builds the whole file from the `<station>.pub` files `smd fleet pubkeys`
+already harvests for the heartbeat drop.  The station signs in under its
+sigmond designator, the name the fleet board and the heartbeat use.
+
+**Later**, as below: the relay reads the fleet's registry instead.
+
 
 Today a station registers its upload key with the fleet at install, and
 the servers that take its uploads trust that key.  The prototype's relay
@@ -229,7 +251,9 @@ see "paused" rather than a frozen screen.
 1. Done 2026-11-25: the prototype lives in `prototype/` with its 24
    tests, the series frame and the feed socket.  Still to do in step 2:
    drop numpy from the spectrum path.
-2. Add `install.sh`, `deploy.toml`, the unit and the contract verbs.
+2. Done 2026-12-14 for the magnetometer: the `live_publisher` package,
+   `install.sh`, `deploy.toml`, the unit and the contract verbs.  The
+   spectrum feeds stay in `prototype/` until they move across.
 3. Sigmond: catalog entry, site-profile opt-in, limits, CPU-affinity
    entry, pause file, "live" scope at registration.
 4. Server: the relay into wsprdaemon-server; registry instead of the

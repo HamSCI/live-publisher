@@ -1,0 +1,49 @@
+[Unit]
+Description=live-publisher (a station's live public feeds, out to the HamSCI relay)
+Documentation=https://github.com/HamSCI/live-publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# hsupload owns the station key that signs the link.  livefeed: the group
+# that may write the feed socket (mag-recorder's magrec is a member).
+User=hsupload
+Group=sigmond
+SupplementaryGroups=livefeed
+
+# /run/live-publisher: the feed socket (0660, group livefeed), status.json, and
+# the pause file sigmond may write.  0750 + group livefeed lets senders reach it.
+RuntimeDirectory=live-publisher
+RuntimeDirectoryMode=0750
+ExecStartPre=+/bin/chgrp livefeed /run/live-publisher
+
+ExecStart=/opt/live-publisher/venv/bin/live-publisher run
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=10
+
+# Budget (docs/DESIGN.md "Budget and pause"; public data policy rule 4):
+# recording comes first, so this goes first when the station runs short.
+CPUQuota=25%
+MemoryMax=128M
+MemorySwapMax=0
+Nice=10
+OOMScoreAdjust=500
+
+# Outbound only: nothing here binds a network port.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# The magnetometer default looks for /dev/ttyMAG0, so the devices stay visible.
+PrivateDevices=false
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/etc/live-publisher /etc/sigmond /etc/hs-uploader
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=live-publisher
+
+[Install]
+WantedBy=multi-user.target

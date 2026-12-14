@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "live-publisher"
+version = "0.1.0"
+description = "Sends a sigmond station's live public feeds (the magnetometer first) out to the HamSCI live relay"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "Michael Hauan" },
+    { name = "Rob Robinett" },
+]
+dependencies = [
+    "websockets>=13",
+]
+
+[project.scripts]
+live-publisher = "live_publisher.cli:main"
+
+[dependency-groups]
+# numpy only for the prototype's tests and the relay round-trip test, which
+# loads prototype/live_relay.py; the client itself never imports it.
+dev = [
+    "pytest>=8",
+    "numpy>=1.26",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,183 @@
+"""Contract verbs, the operator's switch, the relay's signer lines, and the
+service opening and closing its link as feeds go on and off."""
+import json
+import subprocess
+import threading
+
+import pytest
+
+from live_publisher import cli, registration
+from live_publisher import config as C
+from live_publisher.service import Publisher
+
+PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBk2c3RhdGlvbmtleWZvcnRlc3RzMTIzNDU2Nzg5MA hs-uploader@b4"
+
+
+@pytest.fixture
+def files(tmp_path):
+    sp = tmp_path / "site-profile.toml"
+    sp.write_text('[station]\ngrid_square = "EM38ww"\nlatitude = 38.9\ndesignator = "AC0G-B4"\n')
+    return ["--config", str(tmp_path / "lp.toml"), "--site-profile", str(sp)]
+
+
+def run(capsys, argv):
+    rc = cli.main(argv)
+    return rc, capsys.readouterr()
+
+
+def test_inventory_is_clean_json_on_stdout(capsys, files):
+    rc, out = run(capsys, files + ["inventory", "--json"])
+    assert rc == 0
+    inv = json.loads(out.out)
+    assert inv["client"] == "live-publisher" and inv["contract_version"] == "0.8"
+    inst = inv["instances"][0]
+    assert inst["instance"] == "default" and inst["data_path"]["kind"] == "other"
+    assert inst["live"]["station"] == "AC0G-B4" and inst["live"]["grid"] == "EM38ww"
+    assert set(inst["live"]["feeds"]) == {"mag"}
+    assert "38.9" not in out.out
+
+
+def test_validate_json_shape(capsys, files):
+    rc, out = run(capsys, files + ["validate", "--json"])
+    v = json.loads(out.out)
+    assert set(v) == {"ok", "issues"} and isinstance(v["ok"], bool)
+
+
+def test_validate_fails_when_a_feed_is_on_without_the_key(capsys, files, tmp_path):
+    (tmp_path / "lp.toml").write_text('[relay]\nkey = "%s"\n[feeds.mag]\nenabled = true\n'
+                                      % (tmp_path / "nokey"))
+    rc, out = run(capsys, files + ["validate", "--json"])
+    v = json.loads(out.out)
+    assert rc == 1 and not v["ok"] and "station key" in v["issues"][-1]["message"]
+
+
+def test_feed_off_then_default(capsys, files, tmp_path):
+    rc, out = run(capsys, files + ["feed", "mag", "--off"])
+    assert rc == 0 and "mag: off (operator: off)" in out.out
+    assert "enabled = false" in (tmp_path / "lp.toml").read_text()
+    rc, out = run(capsys, files + ["feed", "mag", "--default"])
+    assert "default:" in out.out
+    assert "enabled" not in (tmp_path / "lp.toml").read_text().split("[feeds.mag]")[1]
+
+
+def test_signer_line_drops_the_comment_and_limits_the_namespace():
+    line = registration.signer_line("AC0G-B4", PUB)
+    assert line == 'AC0G-B4 namespaces="live-stream" ' + " ".join(PUB.split()[:2])
+    with pytest.raises(ValueError):
+        registration.signer_line("AC0G B4", PUB)
+    with pytest.raises(ValueError):
+        registration.signer_line("AC0G-B4", "-----BEGIN OPENSSH PRIVATE KEY-----")
+
+
+def test_allowed_signers_is_built_whole_from_pub_files(tmp_path):
+    (tmp_path / "AC0G-S.pub").write_text(PUB)
+    (tmp_path / "AC0G-B4.pub").write_text(PUB)
+    text = registration.allowed_signers(tmp_path)
+    assert [ln.split()[0] for ln in text.splitlines()] == ["AC0G-B4", "AC0G-S"]
+
+
+def test_signer_lines_verify_with_ssh_keygen(tmp_path):
+    """The relay's own check, run on a line this module wrote."""
+    key = tmp_path / "k"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    allowed = tmp_path / "allowed"
+    allowed.write_text(registration.signer_line("AC0G-B4", (tmp_path / "k.pub").read_text()) + "\n")
+    sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(key), "-n", "live-stream"],
+                         input=b"00ff", capture_output=True, check=True).stdout
+    (tmp_path / "s.sig").write_bytes(sig)
+
+    def verify(ns, who="AC0G-B4"):
+        return subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", who,
+                               "-n", ns, "-s", str(tmp_path / "s.sig")], input=b"00ff",
+                              capture_output=True).returncode == 0
+    assert verify("live-stream")
+    assert not verify("live-stream", who="AC0G-S")
+
+
+class FakeLink:
+    made = []
+
+    def __init__(self, url, station, key, grid=""):
+        self.args = (url, station, key, grid)
+        self.url = url
+        self.cv = threading.Condition()
+        self.rows = []
+        self.q = []
+        self.linked = False
+        self.connects = self.failures = self.sent = self.dropped = 0
+        self.last_error = ""
+        FakeLink.made.append(self)
+
+    def put(self, f):
+        self.rows.append(f)
+
+    def run(self, stop):
+        stop.wait()
+
+
+def publisher(tmp_path, feeds):
+    def load(path, site_profile=None):
+        cfg = C.Config(path=path, station="AC0G-B4", grid="EM38ww")
+        for n in ("mag",):
+            cfg.feeds[n] = n in feeds
+            cfg.why[n] = "test"
+            cfg.senders[n] = ""
+        return cfg
+    FakeLink.made = []
+    return Publisher(tmp_path / "c.toml", tmp_path / "sp.toml", load=load, make_link=FakeLink,
+                     pause_file=tmp_path / "pause", status_file=tmp_path / "status.json")
+
+
+def test_no_feed_on_means_no_link(tmp_path):
+    feeds = set()
+    pub = publisher(tmp_path, feeds)
+    pub.refresh()
+    assert pub.link is None and FakeLink.made == []
+    assert json.loads((tmp_path / "status.json").read_text())["link"] is None
+
+
+def test_link_opens_when_a_feed_comes_on_and_closes_when_it_goes_off(tmp_path):
+    feeds = set()
+    pub = publisher(tmp_path, feeds)
+    pub.refresh()
+    feeds.add("mag")
+    pub.refresh()
+    assert pub.link is not None and pub.link.args[1:] == ("AC0G-B4", C.STATION_KEY, "EM38ww")
+    pub.put(b"row")
+    assert pub.link.rows == [b"row"]
+    feeds.clear()
+    pub.refresh()
+    assert pub.link is None and pub.on == set()
+    pub.put(b"row")                                  # nowhere to go: dropped quietly
+
+
+def test_pause_file_closes_the_link(tmp_path):
+    pub = publisher(tmp_path, {"mag"})
+    pub.refresh()
+    assert pub.link is not None
+    (tmp_path / "pause").touch()
+    pub.refresh()
+    assert pub.link is None
+    assert json.loads((tmp_path / "status.json").read_text())["paused"] is True
+
+
+def test_deploy_manifest_names_what_exists():
+    import tomllib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    d = tomllib.loads((root / "deploy.toml").read_text())
+    assert d["systemd"]["units"] == ["live-publisher.service"]
+    assert (root / "systemd/live-publisher.service").exists()
+    render = [s for s in d["install"]["steps"] if s["kind"] == "render"]
+    assert render and all(s["if_absent"] for s in render)
+    assert all((root / s["src"]).exists() for s in render)
+    assert subprocess.run(["bash", "-n", str(root / "install.sh")]).returncode == 0
+
+
+def test_unit_listens_on_nothing_and_carries_the_budget():
+    from pathlib import Path
+    unit = (Path(__file__).resolve().parents[1] / "systemd/live-publisher.service").read_text()
+    for need in ("CPUQuota=25%", "MemoryMax=128M", "OOMScoreAdjust=500", "User=hsupload",
+                 "RuntimeDirectory=live-publisher", "ExecReload="):
+        assert need in unit, need
+    assert "ListenStream" not in unit and "ListenDatagram" not in unit

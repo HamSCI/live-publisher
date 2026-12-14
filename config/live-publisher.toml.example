@@ -1,0 +1,30 @@
+# /etc/live-publisher/live-publisher.toml
+#
+# live-publisher sends this station's live, public feeds out to the HamSCI
+# relay, which passes them on to anyone with a browser.  The station opens the
+# link; nothing listens here.  What goes out: the station's name, its grid
+# square cut to six characters, and each feed's rows.  Never its latitude or
+# longitude.
+#
+# Install and update copy this file only when none exists, so your changes stay.
+# Turn a feed off or on with sigmond:
+#     smd config live-publisher mag --off
+#     smd config live-publisher mag --on
+#     smd config live-publisher mag --default
+# or with this client's own command:  live-publisher feed mag --off
+
+[relay]
+# url = "wss://wd30.wsprdaemon.org/live/ingest"
+# key = "/etc/hs-uploader/keys/id_ed25519_host"   # the station's upload key signs the link
+
+[station]
+# Blank: the site profile's designator (smd config station --designator),
+# and its grid square.
+# name = "AC0G-B4"
+# grid = "EM38ww"
+
+[feeds.mag]
+# The magnetometer, one reading a second.  With no `enabled` line it is ON
+# where a magnetometer is attached and OFF where none is.  Write
+# `enabled = false` to keep it off.
+# enabled = false
