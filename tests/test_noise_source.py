@@ -1,0 +1,296 @@
+"""The 40 m noise source (live_publisher.noise_source) against a fake stream:
+no radiod, no network.  The fake hands the source what ka9q-python's
+ManagedStream hands it, ka9q-python's own StreamQuality and GapEvent."""
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("ka9q")
+pytest.importorskip("hamsci_dsp")
+
+from ka9q.stream_quality import GapEvent, GapSource, StreamQuality
+from hamsci_dsp.timing import AuthoritySnapshot
+
+from live_publisher import noise_source as S
+from live_publisher import noise_window as W
+
+FS = 12000
+T0 = 1797000000.0          # UTC of RTP 0 in the fake channel
+
+
+def snapshot(u_ns=1500, state="locked", offset_ns=0, tier="T6"):
+    std = None if u_ns is False else {"time_uncertainty_ns": u_ns, "clock_state": state,
+                                      "time_coverage_factor": 2}
+    return AuthoritySnapshot(
+        utc_published=datetime.now(timezone.utc), a_level="A1", t_level_active=tier,
+        t_level_available=[tier], t_level_witnesses=[], rtp_to_utc_offset_ns=offset_ns,
+        sigma_ns=100, stations_contributing=[], last_transition_utc=None,
+        disagreement_flags=[], standard=std)
+
+
+class Reader:
+    def __init__(self, snap):
+        self.snap = snap
+
+    def read(self):
+        return self.snap
+
+
+class FakeStream:
+    """Stands in for ka9q.ManagedStream: records how it was asked for."""
+    made = []
+
+    def __init__(self, **kw):
+        self.kw = kw
+        self.started = self.stopped = False
+        self.channel = SimpleNamespace(ssrc=4242, sample_rate=FS, frequency=kw["frequency_hz"],
+                                       gps_time=0, rtp_timesnap=0)
+        FakeStream.made.append(self)
+
+    def start(self):
+        self.started = True
+        return self.channel
+
+    def stop(self):
+        self.stopped = True
+
+
+class FakeControl:
+    def __init__(self, ad_over=100, rf_gain=10.0, rf_atten=0.0, gain=0.0, agc=False):
+        self.st = SimpleNamespace(
+            frontend=SimpleNamespace(ad_over=ad_over, rf_gain=rf_gain, rf_atten=rf_atten),
+            gain=gain, agc_enable=agc, low_edge=-5000.0, high_edge=5000.0)
+        self.polls = 0
+        self.removed = []
+        self.fail = False
+
+    def poll_status(self, ssrc, timeout=2.0):
+        self.polls += 1
+        if self.fail:
+            raise TimeoutError("no status")
+        return self.st
+
+    def remove_channel(self, ssrc):
+        self.removed.append(ssrc)
+
+
+def rtp_to_utc(rtp, channel, wallclock_hint_sec=None):
+    return T0 + rtp / FS
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def make(snap=snapshot(), control=None, now=None, **kw):
+    rows = []
+    control = control or FakeControl()
+    clock = now or Clock(T0 + 1.0)
+    src = S.NoiseSource("radiod-status.local", lambda t, v: rows.append((t, v)),
+                        control=control, poll_control=control, stream_factory=FakeStream,
+                        authority_reader=Reader(snap), rtp_to_utc=rtp_to_utc, now=clock, **kw)
+    src.start()
+    return src, rows, control, clock
+
+
+def tone(n, amp=0.5):
+    return (amp * np.exp(2j * np.pi * 1000.0 * np.arange(n) / FS)).astype(np.complex64)
+
+
+def deliver(src, pos, x, epoch_start=False, epoch=1, gaps=(), rtp=None):
+    q = StreamQuality(batch_start_sample=pos, batch_samples_delivered=len(x),
+                      batch_gaps=list(gaps), sample_rate=FS, epoch=epoch,
+                      epoch_start=epoch_start)
+    q.delivered_rtp_start = pos if rtp is None else rtp
+    src.on_samples(x, q)
+
+
+def run_seconds(src, n, start=0, block=2400, **kw):
+    x = tone(n * FS)
+    for s in range(0, len(x), block):
+        deliver(src, start + s, x[s:s + block], epoch_start=(s == 0 and start == 0), **kw)
+
+
+# ── the channel ──
+
+def test_asks_for_its_own_iq_channel_with_fixed_gain():
+    FakeStream.made.clear()
+    src, _rows, _c, _clk = make()
+    kw = FakeStream.made[-1].kw
+    assert kw["frequency_hz"] == 7_040_000.0 and kw["preset"] == "iq"
+    assert kw["sample_rate"] == 12000 and kw["agc_enable"] == 0 and kw["gain"] == 0.0
+    assert kw["encoding"] == 4                           # F32
+    assert "ssrc" not in kw                              # ka9q-python allocates it
+    assert kw["on_samples"] == src.on_samples
+
+
+def test_close_stops_the_stream_and_removes_the_channel():
+    src, _rows, c, _clk = make()
+    src.close()
+    assert FakeStream.made[-1].stopped and c.removed == [4242]
+
+
+# ── rows ──
+
+def test_one_row_a_second_on_the_utc_second():
+    src, rows, c, clk = make()
+    src.poll()                       # status before the first window
+    run_seconds(src, 3)
+    assert [t for t, _v in rows] == [T0, T0 + 1, T0 + 2]
+    _t, v = rows[1]
+    assert v[0] == pytest.approx(-6.0206, abs=1e-3)
+    assert v[2:4] == [FS, FS]
+    assert v[5:8] == [10.0, 0.0, 0.0]
+    assert v[9] == pytest.approx(1.5)
+    assert int(v[10]) == W.F_NO_DBM                    # calibrated never, in this build
+
+
+def test_overloads_are_the_counter_delta_between_rows():
+    src, rows, c, clk = make()
+    src.poll()
+    run_seconds(src, 1)
+    c.st.frontend.ad_over = 107
+    src.poll()
+    x = tone(FS)
+    for s in range(0, FS, 2400):
+        deliver(src, FS + s, x[s:s + 2400])
+    assert rows[0][1][4] == 0                 # baseline taken at the anchor
+    assert rows[1][1][4] == 7 and int(rows[1][1][10]) & W.F_OVERLOAD
+
+
+def test_no_status_means_unknown_overloads_and_flag_64():
+    c = FakeControl()
+    c.fail = True
+    src, rows, c, clk = make(control=c)
+    src.poll()
+    run_seconds(src, 1)
+    (_t, v), = rows
+    assert v[4] == -1 and int(v[10]) & W.F_NO_STATUS
+
+
+def test_stale_status_is_not_trusted():
+    src, rows, c, clk = make()
+    src.poll()
+    clk.t += 10.0                    # the last reading is now 10 s old
+    run_seconds(src, 1)
+    assert int(rows[0][1][10]) & W.F_NO_STATUS
+
+
+def test_agc_found_on_is_flagged():
+    src, rows, _c, _clk = make(control=FakeControl(agc=True))
+    src.poll()
+    run_seconds(src, 1)
+    assert int(rows[0][1][10]) & W.F_NO_STATUS
+
+
+def test_a_gap_event_counts_as_dropped():
+    src, rows, _c, _clk = make()
+    src.poll()
+    x = tone(FS)
+    x[2400:2640] = 0
+    gap = GapEvent(source=GapSource.NETWORK_LOSS, position_samples=2400,
+                   duration_samples=240, timestamp_utc="")
+    for s in range(0, FS, 2400):
+        deliver(src, s, x[s:s + 2400], epoch_start=(s == 0),
+                gaps=[gap] if s == 2400 else [])
+    (_t, v), = rows
+    assert v[3] == FS - 240 and int(v[10]) & W.F_DROPPED
+
+
+# ── timing ──
+
+def test_no_snapshot_claims_no_uncertainty():
+    src, rows, _c, _clk = make(snap=None)
+    src.poll()
+    run_seconds(src, 1)
+    (_t, v), = rows
+    assert v[9] == 0.0 and int(v[10]) & W.F_NO_CLOCK_U
+
+
+def test_a_snapshot_that_arrives_after_the_anchor_is_not_claimed():
+    reader = Reader(None)
+    src, rows, _c, _clk = make(snap=None)
+    src.reader = reader
+    src.poll()
+    run_seconds(src, 1, block=FS // 2)
+    reader.snap = snapshot()
+    run_seconds(src, 1, start=FS)
+    assert all(int(v[10]) & W.F_NO_CLOCK_U for _t, v in rows)
+
+
+def test_coasting_clock_is_flagged():
+    src, rows, _c, _clk = make(snap=snapshot(u_ns=2_000_000, state="holdover", tier="T1"))
+    src.poll()
+    run_seconds(src, 1)
+    (_t, v), = rows
+    assert int(v[10]) & W.F_COASTING and v[9] == pytest.approx(2000.0)
+
+
+def test_older_producer_without_standard_fields_falls_back_to_standard_timing():
+    src, rows, _c, _clk = make(snap=snapshot(u_ns=False, tier="T4"))
+    src.poll()
+    run_seconds(src, 1)
+    (_t, v), = rows
+    # T4 floor 1 ms standard; sigma 100 ns; U = 2 u_c ~ 2000 µs
+    assert v[9] == pytest.approx(2000.0, rel=1e-3) and not int(v[10]) & W.F_NO_CLOCK_U
+
+
+def test_the_authority_offset_moves_the_labels():
+    src, rows, _c, _clk = make(snap=snapshot(offset_ns=250_000_000))
+    src.poll()
+    run_seconds(src, 2)
+    # first sample labelled T0 + 0.25: a short first window, then T0 + 1 whole
+    assert rows[0][0] == T0 and rows[0][1][3] == FS - 3000
+    assert rows[1][0] == T0 + 1 and rows[1][1][3] == FS
+
+
+def test_an_anchor_that_is_not_ready_waits_for_a_later_delivery():
+    src, rows, _c, clk = make()
+    clk.t = T0 + 3600.0              # the channel's pair is an hour old
+    src.poll()
+    run_seconds(src, 1)
+    assert rows == [] and src.windower.next_k is None
+
+
+# ── breaks ──
+
+def test_a_restart_flags_the_window_and_relabels():
+    src, rows, _c, clk = make()
+    src.poll()
+    x = tone(FS)
+    deliver(src, 0, x[:6000], epoch_start=True)
+    # A new epoch: positions from 0 again, RTP jumped 0.25 s ahead.
+    y = tone(2 * FS)
+    deliver(src, 0, y[:3000], epoch_start=True, epoch=2, rtp=9000)
+    for s in range(3000, 2 * FS, 3000):
+        deliver(src, s, y[s:s + 3000], epoch=2, rtp=9000 + s)
+    assert [t for t, _v in rows][:2] == [T0, T0 + 1]
+    assert int(rows[0][1][10]) & W.F_INVALID
+    assert rows[0][1][3] == 6000 + 3000
+
+
+def test_a_stall_sends_late_rows_with_flags():
+    src, rows, _c, clk = make()
+    src.poll()
+    x = tone(FS // 2)
+    deliver(src, 0, x, epoch_start=True)
+    clk.t = T0 + 6.5
+    src.tick()
+    ts = [t for t, _v in rows]
+    assert ts == [T0, T0 + 1, T0 + 2]
+    assert all(int(v[10]) & W.F_DROPPED for _t, v in rows)
+    assert int(rows[1][1][10]) & W.F_INVALID
+
+
+def test_a_callback_error_never_reaches_the_stream():
+    src, _rows, _c, _clk = make()
+    src.emit = lambda t, v: 1 / 0
+    src.poll()
+    run_seconds(src, 1)          # no exception
+    assert src.errors >= 1
