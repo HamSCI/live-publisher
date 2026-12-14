@@ -33,8 +33,17 @@ def test_inventory_is_clean_json_on_stdout(capsys, files):
     inst = inv["instances"][0]
     assert inst["instance"] == "default" and inst["data_path"]["kind"] == "other"
     assert inst["live"]["station"] == "AC0G-B4" and inst["live"]["grid"] == "EM38ww"
-    assert set(inst["live"]["feeds"]) == {"mag"}
+    assert set(inst["live"]["feeds"]) == {"mag", "noise40"}
+    assert inst["live"]["feeds"]["noise40"]["enabled"] is False
+    assert (inst["ka9q_channels"], inst["frequencies_hz"]) == (0, [])
     assert "38.9" not in out.out
+
+
+def test_inventory_counts_the_noise_channel_when_noise40_is_on(capsys, files, tmp_path):
+    (tmp_path / "lp.toml").write_text("[feeds.noise40]\nenabled = true\n")
+    rc, out = run(capsys, files + ["inventory", "--json"])
+    inst = json.loads(out.out)["instances"][0]
+    assert (inst["ka9q_channels"], inst["frequencies_hz"]) == (1, [7040000])
 
 
 def test_validate_json_shape(capsys, files):

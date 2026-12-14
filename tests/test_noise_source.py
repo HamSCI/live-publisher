@@ -294,3 +294,48 @@ def test_a_callback_error_never_reaches_the_stream():
     src.poll()
     run_seconds(src, 1)          # no exception
     assert src.errors >= 1
+
+
+# ── the feed: spec, default, and the datagram to the feed socket ──
+
+from live_publisher import config as C
+from live_publisher import feeds as F
+from live_publisher import frames
+
+
+def test_noise40_is_a_series_feed_with_the_window_fields_and_its_own_sender():
+    spec = F.FEEDS["noise40"]
+    assert spec.kind == frames.SERIES and spec.fields == W.FIELDS
+    assert spec.default == "off" and spec.sender == "livenoise"
+
+
+def test_noise40_is_off_until_the_operator_turns_it_on(tmp_path):
+    site = tmp_path / "site.toml"
+    site.write_text('[station]\ndesignator = "AC0G-S"\ngrid_square = "EM38ww"\n')
+    cfg = C.load(tmp_path / "absent.toml", site_profile=site, hardware=lambda p: True)
+    assert cfg.feeds["noise40"] is False and cfg.why["noise40"] == "default: off"
+    p = tmp_path / "c.toml"
+    C.set_feed(p, "noise40", True)
+    assert "noise40" in C.load(p, site_profile=site, hardware=lambda p: False).enabled_feeds()
+
+
+def test_a_row_travels_the_feed_socket(tmp_path):
+    path = str(tmp_path / "s.sock")
+    got = []
+    fs = F.FeedSocket(path, lambda: {"noise40"}, got.append, senders={"noise40": None})
+    tx = F.FeedSender("noise40", path)
+    w = W.Windower(FS)
+    w.anchor(0, T0)
+    (win,) = w.push(0, tone(FS))
+    tx.offer(*W.row(win, 0, W.FrontEnd(0, 0, 0, False), None, 1.0, False))
+    assert fs.recv_one(timeout=1) is True
+    d = frames.decode(got[0])
+    assert (d["name"], d["t"], len(d["values"])) == ("noise40", T0, 11)
+    assert tx.sent == 1 and tx.dropped == 0
+    fs.close()
+
+
+def test_a_sender_with_no_socket_drops_the_row_and_goes_on(tmp_path):
+    tx = F.FeedSender("noise40", str(tmp_path / "none.sock"))
+    tx.offer(T0, [0.0] * 11)
+    assert (tx.sent, tx.dropped) == (0, 1)

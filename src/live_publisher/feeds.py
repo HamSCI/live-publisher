@@ -27,6 +27,7 @@ log = logging.getLogger("live-publisher")
 
 SOCKET_PATH = "/run/live-publisher/feeds.sock"
 SOCKET_GROUP = "livefeed"
+NOISE40_HZ = 7_040_000          # the noise40 producer's own radiod channel
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,16 @@ FEEDS = {
         source="mag-recorder", sender="magrec", default="hardware",
         device="/dev/ttyMAG0",
         description="magnetometer, one reading a second: x, y, z (nT) and sensor temperature"),
+    # Fields: noise_window.FIELDS (a test holds the two equal; this module
+    # stays free of numpy).  Schema: docs/feeds/noise40.md.
+    "noise40": FeedSpec(
+        name="noise40", kind=frames.SERIES,
+        fields=("rms_dbfs", "peak_dbfs", "samples_expected", "samples_received",
+                "adc_overloads", "rf_gain_db", "rf_atten_db", "channel_gain_db",
+                "dbm_offset_db", "time_uncertainty_us", "flags"),
+        source="live-publisher", sender="livenoise", default="off",
+        description="40 m noise, one-second windows at 7.040 MHz: RMS and peak (dBFS), "
+                    "sample counts, overloads, gains, clock uncertainty, flags"),
 }
 
 
@@ -59,6 +70,30 @@ def sender_uid(user):
         return pwd.getpwnam(user).pw_uid
     except KeyError:
         return -1
+
+
+class FeedSender:
+    """The sending side, for a producer in this repository (live-noise): one
+    datagram a row to the feed socket.  Best effort: with no socket, or a full
+    one, the row drops and the producer goes on."""
+
+    def __init__(self, name, path=SOCKET_PATH):
+        self.name, self.path = name, path
+        self.sent = self.dropped = 0
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._sock.setblocking(False)
+
+    def offer(self, t, values):
+        try:
+            self._sock.sendto(frames.encode_series(self.name, t, values), self.path)
+        except (OSError, ValueError):
+            self.dropped += 1
+            return False
+        self.sent += 1
+        return True
+
+    def close(self):
+        self._sock.close()
 
 
 class FeedSocket:

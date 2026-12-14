@@ -28,3 +28,12 @@
 # where a magnetometer is attached and OFF where none is.  Write
 # `enabled = false` to keep it off.
 # enabled = false
+
+[feeds.noise40]
+# 40 m noise for lightning studies, one row a second: RMS and peak in dBFS of
+# one-second windows on its own radiod channel at 7.040 MHz.  OFF until you
+# turn it on; it costs radiod one narrow channel.  The rows come from
+# live-noise.service (user livenoise), which also needs radiod's status
+# address:
+# enabled = true
+# radiod = "my-status.local"

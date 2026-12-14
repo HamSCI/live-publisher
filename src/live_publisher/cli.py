@@ -22,7 +22,7 @@ from pathlib import Path
 from . import CONTRACT_VERSION, __version__
 from . import config as C
 from . import registration
-from .feeds import FEEDS
+from .feeds import FEEDS, NOISE40_HZ
 from .service import STATUS_FILE, Publisher
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,6 +68,9 @@ def validate(cfg):
 def inventory(cfg):
     d = cfg.describe()
     st = _status()
+    # live-noise.service, the noise40 producer, holds one radiod channel while
+    # its feed is on.
+    noise = bool(cfg.feeds.get("noise40"))
     return {
         "client": "live-publisher",
         "version": __version__,
@@ -79,8 +82,8 @@ def inventory(cfg):
             "host": "localhost",
             "required_cores": [],
             "preferred_cores": "worker",
-            "frequencies_hz": [],
-            "ka9q_channels": 0,
+            "frequencies_hz": [NOISE40_HZ] if noise else [],
+            "ka9q_channels": 1 if noise else 0,
             "uses_timing_calibration": False,
             "provides_timing_calibration": False,
             "data_path": {"kind": "other", "details": {

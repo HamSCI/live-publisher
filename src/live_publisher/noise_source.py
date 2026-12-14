@@ -31,10 +31,11 @@ import threading
 import time
 
 from . import noise_window as W
+from .feeds import NOISE40_HZ
 
 log = logging.getLogger("live-noise")
 
-FREQUENCY_HZ = 7_040_000.0
+FREQUENCY_HZ = float(NOISE40_HZ)
 SAMPLE_RATE = 12000
 CHANNEL_GAIN_DB = 0.0
 PRESET = "iq"                 # radiod's iq preset: 12 kS/s, -5 kHz .. +5 kHz
