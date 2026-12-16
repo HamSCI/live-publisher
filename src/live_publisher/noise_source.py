@@ -16,7 +16,10 @@ AGC state, and the channel's GPS_TIME/RTP_TIMESNAP pair, which it hands to the
 ChannelInfo so a later anchor never rests on a stale pair.  Each row carries
 the overrange counter's change since the reading the row before used.  A row
 that finds no new reading since then, or one older than STATUS_FRESH_S, reads
-the count as unknown (-1, flag 64).
+the count as unknown (-1, flag 64).  The first row whose reading shows a new
+RF gain or attenuation carries flag 128.  The reading comes up to about half
+a second before the row goes out, so the step itself may lie in that row's
+second or in one beside it.
 
 Late windows go out on the stream's own clock: the label of the newest
 sample delivered, plus the monotonic time since.  The host clock decides
@@ -93,6 +96,7 @@ class NoiseSource:
         self._readings = 0
         self._ad_base = None          # ad_over at the row before
         self._ad_seen = None          # reading number the row before used
+        self._gain = None             # (RF gain, attenuation) last known
         self._stream_clock = None     # (label of the newest sample's end, mono time then)
         self._auth = (None, None)     # (time read, snapshot)
         self.rows = self.errors = self.anchors = 0
@@ -266,7 +270,11 @@ class NoiseSource:
                 fe = st[1]
                 overloads = W.overload_delta(self._ad_base, st[2])
                 self._ad_base, self._ad_seen = st[2], st[3]
-            t, values = W.row(w, overloads, fe, None, u_us, coasting)
+            gain = W.gain_known(fe)
+            changed = None not in (gain, self._gain) and gain != self._gain
+            if gain is not None:
+                self._gain = gain
+            t, values = W.row(w, overloads, fe, None, u_us, coasting, changed)
             self.rows += 1
             try:
                 self.emit(t, values)

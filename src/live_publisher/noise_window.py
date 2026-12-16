@@ -6,7 +6,10 @@ each into one row.
 
 Devin's definitions, on every received sample of the window, before any
 normalisation:  RMS = sqrt(mean(|x|^2)),  peak = max(|x|).  Both go out in
-dBFS, where full scale is |x| = 1.0 at the channel output.
+dB relative to |x| = 1.0 at the channel output.  radiod has already divided
+the front end's RF gain and attenuation out of the samples (scale_AD in its
+radio.c), so a reader must not correct for them again, and 0 dB does not mark
+the A/D converter's full scale.
 
 How samples meet the clock.  The stream delivers samples numbered by their
 position since it began (ka9q-python's batch_start_sample).  One anchor maps
@@ -44,10 +47,12 @@ F_INVALID = 16       # no usable samples, a stream restart, or non-finite data
 F_COASTING = 32      # the station clock coasts (holdover or free-run)
 F_NO_STATUS = 64     # no fresh radiod status, or channel AGC found on:
                      # overload count and gains unconfirmed
+F_GAIN_CHANGED = 128 # the front end's gain or attenuation differs from the
+                     # last one known: it moved in this second or beside it
 
 FLAG_NAMES = ((F_DROPPED, "dropped"), (F_OVERLOAD, "overload"), (F_NO_CLOCK_U, "no_clock_u"),
               (F_NO_DBM, "no_dbm"), (F_INVALID, "invalid"), (F_COASTING, "coasting"),
-              (F_NO_STATUS, "no_status"))
+              (F_NO_STATUS, "no_status"), (F_GAIN_CHANGED, "gain_changed"))
 
 DB_FLOOR = -200.0    # dBFS given for a power of zero (no -inf on the wire)
 _EPS_SAMPLES = 1e-6  # a label within this many samples of a second counts as on it
@@ -242,7 +247,15 @@ def clock_terms(standard):
     return u, standard.get("clock_state") in ("holdover", "free-run")
 
 
-def row(win, overloads, fe, dbm_offset, u_us, coasting):
+def gain_known(fe):
+    """(RF gain, attenuation) when the front end reported both, else None."""
+    if fe is None or None in (fe.rf_gain_db, fe.rf_atten_db):
+        return None
+    g = (float(fe.rf_gain_db), float(fe.rf_atten_db))
+    return g if all(map(math.isfinite, g)) else None
+
+
+def row(win, overloads, fe, dbm_offset, u_us, coasting, gain_changed=False):
     """One window -> (t, values) in FIELDS order.  Every value is finite.
 
     overloads  A/D overranges in the window, None when unknown
@@ -250,6 +263,7 @@ def row(win, overloads, fe, dbm_offset, u_us, coasting):
     dbm_offset dB to add to dBFS for dBm at the antenna, None when uncalibrated
     u_us       expanded clock uncertainty U (k = 2) of the label, µs, or None
     coasting   the clock runs in holdover or free-run
+    gain_changed  the front end's gain or attenuation moved since the last known
     """
     flags = 0
     if win.received + win.nonfinite < win.expected:
@@ -273,6 +287,8 @@ def row(win, overloads, fe, dbm_offset, u_us, coasting):
         flags |= F_NO_CLOCK_U
     if coasting:
         flags |= F_COASTING
+    if gain_changed:
+        flags |= F_GAIN_CHANGED
     gains = [0.0, 0.0, 0.0] if fe is None else [
         _finite(fe.rf_gain_db), _finite(fe.rf_atten_db), _finite(fe.channel_gain_db)]
     values = [rms, peak, float(win.expected), float(win.received),

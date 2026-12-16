@@ -19,8 +19,11 @@ channel for this feed alone and keeps it to itself:
 | Automatic gain control | off for this channel |
 
 The receiver's front end sets an RF gain and an attenuator for all channels at
-once.  Each row reports both as they stood when the row went out, so you can
-tell whether they moved.
+once, and moves the gain by itself to protect the A/D converter.  radiod divides
+both out of the samples before they reach this channel, so a gain step leaves
+the reported levels where they were.  **Do not correct the levels for fields 5
+and 6**; that would remove the gain twice.  Each row reports both so you can tell
+when they moved (see "Gain steps and overloads").
 
 The station cuts the channel's samples into windows of one second.  Window `t`
 holds every sample whose time falls in the second that begins at `t` (UTC, in
@@ -39,13 +42,13 @@ Each window becomes one row of eleven 32-bit floats, in this order:
 
 | # | Field | Unit and reference |
 |---|---|---|
-| 0 | `rms_dbfs` | dB relative to full scale: 20·log10(RMS).  Full scale means \|x\| = 1.0 at the channel output. |
-| 1 | `peak_dbfs` | dB relative to full scale: 20·log10(peak). |
+| 0 | `rms_dbfs` | dB: 20·log10(RMS), relative to \|x\| = 1.0 at the channel output.  RF gain and attenuation are already removed, so 0 dB does not mark the A/D converter's full scale, despite the name. |
+| 1 | `peak_dbfs` | dB: 20·log10(peak), same reference. |
 | 2 | `samples_expected` | samples a full window holds: 12000. |
 | 3 | `samples_received` | samples that arrived and carried finite values. |
-| 4 | `adc_overloads` | samples at which the receiver's A/D converter reached full scale since the row before; -1 when unknown. |
-| 5 | `rf_gain_db` | dB, the front end's RF gain. |
-| 6 | `rf_atten_db` | dB, the front end's attenuator. |
+| 4 | `adc_overloads` | samples at which the receiver's A/D converter reached full scale between this row's status reading and the one before; -1 when unknown. |
+| 5 | `rf_gain_db` | dB, the front end's RF gain at the latest status reading.  Information only: already removed from fields 0 and 1. |
+| 6 | `rf_atten_db` | dB, the front end's attenuator, read and removed the same way. |
 | 7 | `channel_gain_db` | dB, this channel's gain (fixed at 0). |
 | 8 | `dbm_offset_db` | dB to add to a dBFS value for dBm at the antenna.  Always 0 in this build, with flag 8. |
 | 9 | `time_uncertainty_us` | µs, the expanded uncertainty U of the window's start time at coverage factor k = 2; 0 with flag 4 when the station claims none. |
@@ -60,16 +63,34 @@ Several points deserve a careful reading:
   counts that.
 - `adc_overloads` counts full-scale samples at the A/D converter, which sees the
   whole HF spectrum, not just this 10 kHz.  A strong signal on another band can
-  raise it.  The station reads the counter about once a second, so an overload
-  may land in the row next to the second in which it happened.
+  raise it.
 - The RMS divides by `samples_received`, not by 12000.  A window with missing
   samples still gives an unbiased RMS of the samples it holds, and flag 1 says
   that samples went missing.
 - dBm: no row claims a calibrated level yet.  The station's existing noise
   calibration belongs to a different channel, with its own bandwidth and gain,
   and does not carry over.  Until someone measures this channel against a known
-  source, treat dBFS as a relative level, comparable within one station while
-  fields 5, 6 and 7 hold still.
+  source, treat the level as relative: comparable over time within one station,
+  through gain steps too, but not between stations.
+
+### Gain steps and overloads
+
+The station reads the receiver's status about twice a second, and those readings
+do not line up with the UTC second.  Each row takes the latest reading when it
+goes out, just after its second ends.  Two things follow:
+
+- A gain step can fall anywhere in a second, and `rf_gain_db` may show the value
+  from before or after it.  A step late in one second may first show in the
+  next row.  Flag 128 marks the first row that shows a new gain.
+- `adc_overloads` counts between two readings, not between two second marks.  It
+  can include part of a neighbouring second, most often the end of the one
+  before.  After a row that reads -1, the next count reaches back further.
+
+So when flag 128 or flag 2 appears, treat that second and the one on either side
+with caution.  During a gain step the hardware moves slightly before radiod's
+correction does.  We expect the level to read wrong for a few milliseconds, by up
+to the size of the step: enough to fake a peak, too short to move the RMS much.
+Nobody has measured this yet.  An overload can distort both.
 
 ## Flags
 
@@ -81,7 +102,8 @@ Several points deserve a careful reading:
 | 3 | 8 | No dBm calibration: field 8 holds 0 and means nothing. |
 | 4 | 16 | Window invalid: no usable samples, a restart of the stream inside or just before the window, or samples that were not finite numbers. |
 | 5 | 32 | The station's clock coasts: it has lost its time source and runs on in holdover or free-run, so its error grows with time. |
-| 6 | 64 | Receiver state unconfirmed: the station had no new status from the receiver for this row (field 4 then reads -1), the receiver left a gain unreported (that field reads 0), or the station found automatic gain control switched on. |
+| 6 | 64 | Receiver state unconfirmed: the station had no new status from the receiver for this row (field 4 then reads -1), the receiver left a gain unreported (that field reads 0), or the station found automatic gain control switched on for this channel. |
+| 7 | 128 | Gain changed: field 5 or 6 differs from the last value known.  The step happened in this second or in one beside it. |
 
 Every window produces a row, even one with no samples at all.  When a window's
 last sample has not arrived three seconds after the window ends, the station

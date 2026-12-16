@@ -196,6 +196,50 @@ def test_agc_found_on_is_flagged():
     assert int(rows[0][1][10]) & W.F_NO_STATUS
 
 
+def _gain_flags(rows):
+    return [bool(int(v[10]) & 128) for _t, v in rows]
+
+
+def test_a_gain_step_flags_the_first_row_that_reports_it_and_no_other():
+    src, rows, c, _clk = make()
+    run_seconds(src, 2)
+    c.st.frontend.rf_gain = 4.5
+    run_seconds(src, 2, start=2 * FS)
+    assert [v[5] for _t, v in rows] == [10.0, 10.0, 4.5, 4.5]
+    assert _gain_flags(rows) == [False, False, True, False]
+
+
+def test_an_attenuator_step_is_flagged_too():
+    src, rows, c, _clk = make()
+    run_seconds(src, 1)
+    c.st.frontend.rf_atten = 10.0
+    run_seconds(src, 1, start=FS)
+    assert _gain_flags(rows) == [False, True]
+
+
+def test_a_gain_step_during_a_status_outage_is_flagged_when_status_returns():
+    src, rows, c, _clk = make()
+    run_seconds(src, 1)
+    c.fail = True
+    src.mono.t += 10.0                       # the last reading goes stale
+    run_seconds(src, 1, start=FS)
+    c.fail = False
+    c.st.frontend.rf_gain = 4.5
+    run_seconds(src, 1, start=2 * FS)
+    assert int(rows[1][1][10]) & W.F_NO_STATUS
+    assert _gain_flags(rows) == [False, False, True]
+
+
+def test_a_gain_radiod_stops_reporting_is_not_called_a_step():
+    src, rows, c, _clk = make()
+    run_seconds(src, 1)
+    c.st.frontend.rf_gain = None
+    run_seconds(src, 1, start=FS)
+    c.st.frontend.rf_gain = 10.0
+    run_seconds(src, 1, start=2 * FS)
+    assert _gain_flags(rows) == [False, False, False]
+
+
 def test_a_gap_event_counts_as_dropped():
     src, rows, _c, _clk = make()
     src.poll()
