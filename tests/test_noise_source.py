@@ -288,8 +288,12 @@ def test_older_producer_without_standard_fields_falls_back_to_standard_timing():
     src.poll()
     run_seconds(src, 1)
     (_t, v), = rows
-    # T4 floor 1 ms standard; sigma 100 ns; U = 2 u_c ~ 2000 µs
-    assert v[9] == pytest.approx(2000.0, rel=1e-3) and not int(v[10]) & W.F_NO_CLOCK_U
+    # U = 2 u_c, and T4's floor dwarfs the 100 ns sigma.  hamsci-dsp owns the
+    # floor: 1 ms to 0.19, 20 ms from the release that counts radiod's delay.
+    from hamsci_dsp.timing import _TIER_FLOOR_NS
+    expect_us = 2 * _TIER_FLOOR_NS["T4"] / 1000
+    assert expect_us >= 2000
+    assert v[9] == pytest.approx(expect_us, rel=1e-3) and not int(v[10]) & W.F_NO_CLOCK_U
 
 
 def test_the_authority_offset_moves_the_labels():
