@@ -192,6 +192,25 @@ def test_unit_listens_on_nothing_and_carries_the_budget():
     assert "ListenStream" not in unit and "ListenDatagram" not in unit
 
 
+def test_the_feed_folder_changes_group_after_the_start():
+    """systemd hands RuntimeDirectory back to Group= just before ExecStart, so a
+    chgrp in ExecStartPre does not last and no sender outside `sigmond` gets in."""
+    from pathlib import Path
+    unit = (Path(__file__).resolve().parents[1] / "systemd/live-publisher.service").read_text()
+    assert "\nExecStartPost=+/bin/chgrp livefeed /run/live-publisher\n" in unit
+    assert "\nExecStartPre=" not in unit
+
+
+def test_install_gives_livenoise_its_own_group_even_when_the_user_exists():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+    made = text.index('useradd --system --user-group')
+    after = text.index('groupadd --system "$NOISE_USER"')
+    closed = text.index("\n    fi\n", made)
+    assert closed < after, "must also run for a user that already exists"
+    assert 'usermod -g "$NOISE_USER" "$NOISE_USER"' in text
+
+
 # ── live-publisher noise ──
 
 class FakeNoise:
