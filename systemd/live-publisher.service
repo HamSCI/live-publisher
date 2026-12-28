@@ -16,7 +16,9 @@ SupplementaryGroups=livefeed
 # the pause file sigmond may write.  0750 + group livefeed lets senders reach it.
 RuntimeDirectory=live-publisher
 RuntimeDirectoryMode=0750
-ExecStartPre=+/bin/chgrp livefeed /run/live-publisher
+# After the start, not before: systemd gives the folder back to Group= just
+# before ExecStart runs, which undid an ExecStartPre here.
+ExecStartPost=+/bin/chgrp livefeed /run/live-publisher
 
 ExecStart=/opt/live-publisher/venv/bin/live-publisher run
 ExecReload=/bin/kill -HUP $MAINPID

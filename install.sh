@@ -99,6 +99,10 @@ setup_groups() {
                 --shell /usr/sbin/nologin "$NOISE_USER"
         info "made system user $NOISE_USER (the noise40 producer)"
     fi
+    # live-noise.service runs as Group=$NOISE_USER; a user made some other way may
+    # lack that group, and the unit then dies at every start (216/GROUP).
+    getent group "$NOISE_USER" >/dev/null || groupadd --system "$NOISE_USER"
+    [[ "$(id -gn "$NOISE_USER" 2>/dev/null)" == "$NOISE_USER" ]] || usermod -g "$NOISE_USER" "$NOISE_USER"
     if id "$SERVICE_USER" >/dev/null 2>&1; then
         usermod -aG "$FEED_GROUP" "$SERVICE_USER"
     else
